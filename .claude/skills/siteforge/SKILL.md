@@ -59,8 +59,13 @@ WordPress). Run it before scoring a crawler.
 ## Scoring
 
 The crawler writes `{ "version": 1, "pages": [{ "url", "cluster", "contentType"?, "fields"? }] }`; the format is
-`examples/smartcite-output.schema.json`. Upload it with **Score** in the app, or run `evaluate` above. For a crawl of
-the WordPress site, score against the WordPress answer key that each push writes (download it next to the push result).
+`examples/smartcite-output.schema.json`. In the app, **Score** opens a panel: pick the target that was crawled
+(Preview, WordPress or Drupal; WordPress uses the WordPress answer key each push writes), press **Verify site** first,
+then upload the output. Scores are saved with the tool version and answer-key hash and can be compared. Scripts can use
+`POST /api/fixtures/<set>/sites/<site>/score` with `{ actual, target }` and `POST .../verify` (README, "Scoring through
+the API"). For a tool that uses its own type or field names, run
+`node src/cli.mjs check-output --truth <key> --actual <output>` and pass the suggested mappings as `--options`, or add
+`--apply-suggestions` to `evaluate`. Full URLs from a crawl of another address need `--origin <that address>`.
 
 ## Where things are
 

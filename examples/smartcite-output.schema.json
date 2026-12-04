@@ -7,7 +7,8 @@
   "required": ["version", "pages"],
   "properties": {
     "version": { "const": 1 },
-    "tool": { "type": "string", "description": "Optional name and version of the tool that produced the output. Not scored." },
+    "tool": { "type": "string", "description": "Optional name and version of the tool that produced the output, such as \"smartcite 2.4.0\". Not scored; saved with each score in the app's history." },
+    "toolVersion": { "type": "string", "description": "Optional version, when tool holds only the name. Not scored." },
     "schemas": {
       "type": "object",
       "description": "Optional: the field names the tool found for each content type.",

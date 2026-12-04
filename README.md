@@ -65,7 +65,8 @@ Open **Saved test sets**. Each site has these buttons:
 - **ZIP** downloads the website files only. This is what Smartcite may see.
 - **JSON** downloads the answer key. Keep it away from Smartcite.
 - **WP** and **Drupal** download a theme or module that installs the site into a real WordPress or Drupal.
-- **Score** takes Smartcite's output file and shows how much it got right.
+- **Score** opens the scoring panel: choose what was crawled, verify the site, upload Smartcite's output and see what
+  it got wrong (see below).
 - **Push** puts the site's content into the real WordPress on your computer (see below).
 - **Drupal ↑** puts the site into the real Drupal on your computer (see below).
 
@@ -83,22 +84,65 @@ always correct.
 Smartcite writes one JSON file per site:
 
 ```json
-{ "version": 1, "pages": [
+{ "version": 1, "tool": "smartcite 2.4.0", "pages": [
   { "url": "/books/000001-the-lost-house/", "cluster": "group-7", "contentType": "book",
     "fields": { "title": "The Lost House", "author": "Barry Hills" } } ] }
 ```
 
 Only `url` and `cluster` are required. `contentType`, `fields`, `relationships` and `repeatedItems` are scored when
-present. The full format is in `examples/smartcite-output.schema.json`.
+present. `tool` (name and version) is not scored but is saved with each score. The full format is in
+`examples/smartcite-output.schema.json`. URLs can be relative or full: full URLs on the address that was crawled
+(a preview port, the local Drupal or WordPress) are matched to the answer key's pages.
 
-Upload the file with **Score**, or run:
+In the app, press **Score** next to a site:
+
+1. **Score against** what Smartcite crawled. **Preview** and **Drupal** use the site's answer key; **WordPress** uses
+   the WordPress answer key that **Push** wrote, with WordPress's real addresses. A target is greyed out until it is
+   ready (pushed into WordPress, or the site that is in Drupal now). If Smartcite crawled another address, enter it
+   under **Crawled address**.
+2. **Verify site** opens every page of that running site (up to 2,000, spread evenly) and checks it against the answer
+   key. Do this first: if the site itself is broken, the problem is listed here and not blamed on Smartcite. Pages with
+   planned server conditions (errors, redirects) are checked for their planned status only; React and Angular sites
+   for status only.
+3. **Upload output.** The panel shows the headline scores, what to check about the file (for example URLs on another
+   address, or parts it did not report), and the comparison with the previous score of the same target and answer key.
+   Metrics that got worse are marked in red.
+4. If Smartcite uses its own names for content types or fields, or writes dates another way, the panel suggests
+   mappings and explains each one. **Score again with these mappings** applies them.
+5. **Failures** lists missed pages, wrong values (expected next to extracted), missing and extra fields, cluster splits
+   and merges, relationship misses and extra URLs. **By noise type** and **By content type** show the scores for each,
+   worst first.
+6. **History** keeps every score on this computer, with the uploaded file, the tool's name and version, the answer key
+   it was scored against (file, page count, SHA-256), and the last site check. Open an older score, compare any two,
+   download the uploaded file again or delete a score. Up to 100 scores are kept per site.
+
+From the command line:
 
 ```bash
+node src/cli.mjs check-output --truth answer-key.json --actual output.json      # format errors and suggested mappings
 node src/cli.mjs evaluate --truth answer-key.json --actual output.json --out report
+node src/cli.mjs evaluate ... --origin http://127.0.0.1:9600                   # full URLs from a crawl of that address
+node src/cli.mjs evaluate ... --apply-suggestions                              # apply check-output's mappings
+node src/cli.mjs evaluate ... --compare old-report/report.json                 # exits 3 if a metric got worse
 ```
 
 The report shows how many pages were found, how well pages were grouped, and how many field values, relationships and
 listing records were right.
+
+### Scoring through the API
+
+The app's API works from scripts too (from this computer only; send `Origin: http://127.0.0.1:4400` on POST and
+DELETE). `<site>` is `/api/fixtures/<test set id>/sites/<site id>`.
+
+| Request | What it does |
+| --- | --- |
+| `POST <site>/score` with the output as the body | Scores it against the Preview answer key and saves the score. |
+| `POST <site>/score` with `{ "actual": …, "target": "wordpress", "origin": …, "options": …, "applySuggestions": true, "save": false, "fileName": … }` | The same with settings. `target` is `preview`, `wordpress` or `drupal`; `?target=` and `?save=0` work too. Answers `{ report, compatibility, run, options }`. |
+| `GET <site>/score` | Saved scores, newest first (without reports), and which targets are ready. |
+| `GET <site>/score?run=<id>` | One saved score with its full report. `&kind=output` downloads the file that was scored. |
+| `DELETE <site>/score?run=<id>` | Deletes a saved score. |
+| `POST <site>/verify` with `{ "target": "preview", "limit": 2000 }` | Verifies the running site. `limit: 0` checks every page. |
+| `GET <site>/verify?target=preview` | The last verification for that target. |
 
 ## Put a site into a real WordPress
 
@@ -212,7 +256,9 @@ npm run check:live -- outputs/library/private/wordpress-answer-key.json http://l
 ```
 
 It opens every page in the answer key and reports pages that answer with the wrong status or don't show a value from
-the key. Use it before scoring Smartcite, so you know any difference is Smartcite's and not the site's.
+the key. Use it before scoring Smartcite, so you know any difference is Smartcite's and not the site's. The app's
+**Verify site** button runs the same check. Add `--target preview` for a preview, so pages with planned server
+conditions are checked for their planned status, and `--limit N` to check N pages spread over the site.
 
 ## Command line
 
@@ -275,6 +321,7 @@ The browser checks in `scripts/checks/` need the app running. Set `PAGEPILOT_URL
 
 - Windows is checked by GitHub Actions on a Windows machine (unit tests and starting the app), not by hand.
 - HTTPS previews need `openssl` installed.
-- No real Smartcite output has been scored yet.
+- No real Smartcite output has been scored yet. `examples/smartcite-real/README.md` describes how to check in the
+  first agreed export so its format and score are tested on every run.
 - WordPress archive pages follow WordPress's defaults (newest first). A theme that changes them is not reflected in the
   WordPress answer key.
