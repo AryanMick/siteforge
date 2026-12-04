@@ -10,6 +10,8 @@ import { generate } from './site/generator.mjs';
 import { serve } from './preview/server.mjs';
 import { crawl } from './crawl/crawler.mjs';
 import { evaluate, writeReports } from './answers/evaluator.mjs';
+import { applySuggestions, checkOutput } from './answers/output-check.mjs';
+import { compareMetrics, summaryMetrics } from './answers/score-summary.mjs';
 import { json } from './site/util.mjs';
 
 const help = `Siteforge benchmark generator
@@ -22,6 +24,7 @@ node src/cli.mjs serve outputs/library --port 4310
 node src/cli.mjs cms-theme outputs/library --cms wordpress|drupal --out outputs/library-wordpress.zip
 node src/cli.mjs crawl http://127.0.0.1:4310 --mode browser --out outputs/actual.json
 node src/cli.mjs evaluate --truth outputs/library/private/ground-truth.json --actual outputs/actual.json --out outputs/report
+node src/cli.mjs check-output --truth outputs/library/private/answer-key.json --actual outputs/actual.json
 node src/cli.mjs run examples/library.yaml --out outputs/run
 node src/cli.mjs batch examples/suite.yaml --out outputs/suite
 node src/cli.mjs wordpress push outputs/library [--url http://127.0.0.1:9400] [--token T] [--builder blocks|elementor] [--front-page]
@@ -34,7 +37,12 @@ WordPress: without --url/--token the connection in .wordpress/connection.json is
   another, e.g. .wordpress-docker/connection.json from npm run wordpress:docker); --no-reuse always creates
   new post types, --no-home skips the Home page, --status FILE writes progress JSON there.
 Crawl: --mode http|browser --strategy fields|structure --max-pages N --wait-ms N
-Evaluation: --options path/to/normalization.json; --min-coverage 0..1 exits 2 on regression
+Evaluation: --options path/to/normalization.json; --min-coverage 0..1 exits 2 on regression;
+  --origin http://127.0.0.1:9600 scores full URLs from that crawled address as the answer key's own;
+  --apply-suggestions applies check-output's suggested mappings; --compare old/report.json prints the change
+  against an earlier report and exits 3 when a metric got worse.
+check-output: lists every format error and suggests originAliases, contentTypeMap, fieldNameMap and dateFields
+  for a tool that uses its own names; exits 1 when the output is not in the format.
 Generation preserves existing directories. Answers exist only under private/.`;
 
 function number(v, fallback) { if (v === undefined) return fallback; const n = Number(v); if (!Number.isFinite(n)) throw new Error(`Invalid number: ${v}`); return n; }
@@ -122,7 +130,7 @@ async function drupalCommand([action, target], v) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const { values:v, positionals:p } = parseArgs({ args:argv, allowPositionals:true, strict:true, options:Object.fromEntries(['out','port','host','pages','framework','noise','truth','actual','mode','strategy','max-pages','wait-ms','options','min-coverage','cms','url','token','builder','status','site','site-key','connection'].map(k=>[k,{type:'string'}]).concat(['help','front-page','no-home','no-reuse'].map(k=>[k,{type:'boolean'}]))) });
+  const { values:v, positionals:p } = parseArgs({ args:argv, allowPositionals:true, strict:true, options:Object.fromEntries(['out','port','host','pages','framework','noise','truth','actual','mode','strategy','max-pages','wait-ms','options','min-coverage','origin','compare','cms','url','token','builder','status','site','site-key','connection'].map(k=>[k,{type:'string'}]).concat(['help','front-page','no-home','no-reuse','apply-suggestions'].map(k=>[k,{type:'boolean'}]))) });
   const command = p[0];
   if (!command || v.help) { console.log(help); return; }
   if (command === 'wordpress') { await wordpressCommand(p.slice(1), v); return; }
@@ -159,10 +167,34 @@ export async function main(argv = process.argv.slice(2)) {
     if (!v.truth || !v.actual || !v.out) throw new Error('evaluate requires --truth, --actual and --out');
     const threshold = number(v['min-coverage'],0);
     if (threshold < 0 || threshold > 1) throw new Error('min-coverage must be between 0 and 1');
-    const [truth,actual,options] = await Promise.all([readFile(v.truth,'utf8').then(JSON.parse),readFile(v.actual,'utf8').then(JSON.parse),v.options ? readFile(v.options,'utf8').then(JSON.parse) : {}]);
+    const [truth,actual,loaded,previous] = await Promise.all([readFile(v.truth,'utf8').then(JSON.parse),readFile(v.actual,'utf8').then(JSON.parse),v.options ? readFile(v.options,'utf8').then(JSON.parse) : {},v.compare ? readFile(v.compare,'utf8').then(JSON.parse) : null]);
+    let options = v.origin ? { ...loaded, originAliases: [...(loaded.originAliases ?? []), v.origin] } : loaded;
+    if (v['apply-suggestions']) {
+      const check = checkOutput(truth,actual,options);
+      if (!check.ok) throw new Error(`The tool output does not match the format:\n${check.errors.join('\n')}`);
+      options = applySuggestions(options,check.suggestions);
+      console.error(`Applied suggestions: ${JSON.stringify(check.suggestions)}`);
+    }
     const report = evaluate(truth,actual,options); await writeReports(report,v.out); console.log(json(report));
+    for (const warning of report.warnings ?? []) console.error(`Warning: ${warning}`);
     const coverage = report.coverage?.recall;
     if ((coverage ?? 0) < threshold) process.exitCode = 2;
+    if (previous) {
+      const changes = compareMetrics(summaryMetrics(previous),summaryMetrics(report));
+      const pct = (value,kind) => value === null ? 'n/a' : kind === 'count' ? String(value) : kind === 'index' ? value.toFixed(3) : `${(value*100).toFixed(1)}%`;
+      console.error(`Compared with ${v.compare}:`);
+      for (const change of changes) console.error(`  ${change.change === 'worse' ? 'WORSE ' : change.change === 'better' ? 'better' : '      '} ${change.label}: ${pct(change.before,change.kind)} -> ${pct(change.after,change.kind)}`);
+      if (changes.some(change => change.change === 'worse') && !process.exitCode) process.exitCode = 3;
+    }
+    return;
+  }
+  if (command === 'check-output') {
+    if (!v.truth || !v.actual) throw new Error('check-output requires --truth and --actual');
+    const [truth,actual,loaded] = await Promise.all([readFile(v.truth,'utf8').then(JSON.parse),readFile(v.actual,'utf8').then(JSON.parse),v.options ? readFile(v.options,'utf8').then(JSON.parse) : {}]);
+    const options = v.origin ? { ...loaded, originAliases: [...(loaded.originAliases ?? []), v.origin] } : loaded;
+    const check = checkOutput(truth,actual,options);
+    console.log(json(check));
+    if (!check.ok) process.exitCode = 1;
     return;
   }
   if (command === 'batch') {

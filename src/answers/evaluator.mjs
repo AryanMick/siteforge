@@ -8,7 +8,7 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const err = (path, message) => { throw new TypeError(`${path}: ${message}`); };
 const reqObj = (v, p) => { if (!record(v)) err(p, 'expected an object'); };
 const reqStr = (v, p) => { if (typeof v !== 'string' || !v.length) err(p, 'expected a non-empty string'); };
-const text = (v) => v.normalize('NFC').trim().replace(/\s+/gu, ' ');
+export const text = (v) => v.normalize('NFC').trim().replace(/\s+/gu, ' ');
 
 function stringRecord(value, path) {
   reqObj(value, path);
@@ -77,7 +77,7 @@ function validateTruth(truth) {
   });
 }
 
-function validateActual(actual) {
+export function validateActual(actual) {
   reqObj(actual, 'actual');
   if (actual.version !== 1) err('actual.version', 'expected 1');
   if (!Array.isArray(actual.pages)) err('actual.pages', 'expected an array');
@@ -131,16 +131,41 @@ function validateOptions(options) {
   if (record(options.dateFields)) for (const [name, enabled] of Object.entries(options.dateFields)) {
     if (enabled !== true && enabled !== false) err(`options.dateFields.${name}`, 'expected a boolean');
   }
+  if (options.originAliases !== undefined) {
+    if (!Array.isArray(options.originAliases)) err('options.originAliases', 'expected an array of origins');
+    options.originAliases.forEach((value, i) => {
+      reqStr(value, `options.originAliases[${i}]`);
+      let parsed;
+      try { parsed = new URL(value); } catch { err(`options.originAliases[${i}]`, 'expected an absolute http(s) origin'); }
+      if (!['http:', 'https:'].includes(parsed.protocol)) err(`options.originAliases[${i}]`, 'expected an absolute http(s) origin');
+    });
+  }
   if (options.maxDiagnostics !== undefined
     && (!Number.isInteger(options.maxDiagnostics) || options.maxDiagnostics < 0 || options.maxDiagnostics > 100)) {
     err('options.maxDiagnostics', 'expected an integer from 0 to 100');
   }
 }
 
+// Origins that stand for the answer key's own origin: the address a crawl actually used (a preview on a random port,
+// the local Drupal on :9600). A URL on one of them is scored as if it were on truth.site.baseUrl.
+const aliasCache = new WeakMap();
+function aliasOrigins(options) {
+  if (!options.originAliases) return null;
+  if (!aliasCache.has(options)) aliasCache.set(options, new Set(options.originAliases.map((value) => new URL(value).origin)));
+  return aliasCache.get(options);
+}
+
+export function normalizeUrl(raw, base, options = {}) { return url(raw, base, options, 'url'); }
+
 function url(raw, base, options, path) {
   let value;
   try { value = new URL(raw, base); } catch { err(path, 'expected a valid absolute or base-relative URL'); }
   value.hash = '';
+  const aliases = aliasOrigins(options);
+  if (aliases?.has(value.origin)) {
+    // Rebuild on the answer key's origin: setting only the host would keep the crawled port.
+    value = new URL(`${value.pathname}${value.search}`, new URL(base).origin);
+  }
   const drop = options.dropQueryParams ?? options.dropParams;
   if (drop === true) value.search = '';
   else if (Array.isArray(drop)) drop.forEach((name) => value.searchParams.delete(name));
@@ -240,7 +265,7 @@ function calendarDate(year, month, day) {
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
-function normalizeDate(value) {
+export function normalizeDate(value) {
   let match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
   if (match) return calendarDate(Number(match[1]), Number(match[2]), Number(match[3])) ?? value;
   // "March 5, 2024", "Mar. 5, 2024" and "Tuesday, March 5, 2024" (the weekday must be right).
@@ -654,6 +679,12 @@ export function evaluate(truth, actual, options = {}) {
   }
   const unexpectedUrls = [...observed.keys()].filter((item) => !expected.has(item)).sort();
   const main = scope(rows, options);
+  const origins = urlOrigins(actual, truth.site.baseUrl, options);
+  const warnings = [];
+  const foreign = origins.foreign.reduce((sum, item) => sum + item.pages, 0);
+  if (foreign && foreign >= actual.pages.length / 2) {
+    warnings.push(`${foreign} of ${actual.pages.length} reported URLs are on ${origins.foreign.map((item) => item.origin).join(', ')}, not on the answer key's ${origins.baseOrigin}. They cannot match any page. Score against the address that was crawled (originAliases) or report relative URLs.`);
+  }
   return {
     reportVersion: 1, truthVersion: truth.version, actualVersion: actual.version,
     site: { id: truth.site.id, baseUrl: truth.site.baseUrl, framework: truth.site.framework ?? null },
@@ -674,12 +705,31 @@ export function evaluate(truth, actual, options = {}) {
       pagePresence: main.fields.presence, values: main.fields.values, schemaPresence: schemaScore(truth, actual, options),
     },
     repeatedItems: repeatedItemScore(rows, new Map([...expected.values()].map((entry) => [entry.normalizedUrl, entry.page.contentType])), truth.site.baseUrl, options),
+    urlOrigins: origins,
+    warnings,
     diagnostics: diagnostics(rows, options.maxDiagnostics ?? 100),
     breakdowns: breakdowns(rows, options),
     normalization: {
       urls: 'Resolved against truth.site.baseUrl; fragments removed; path case and query preserved unless configured.',
       values: 'Unicode NFC, trim, and whitespace collapse; date normalization only for explicitly configured fields.',
     },
+  };
+}
+
+// Which origins the tool's absolute page URLs used, after aliases: a crawl of another address shows up here.
+function urlOrigins(actual, base, options) {
+  const baseOrigin = new URL(base).origin;
+  const counts = new Map();
+  for (const page of actual.pages) {
+    if (!/^[a-z][a-z0-9+.-]*:/iu.test(page.url) && !page.url.startsWith('//')) continue;
+    let origin;
+    try { origin = new URL(url(page.url, base, options, 'actual url')).origin; } catch { continue; }
+    if (origin !== baseOrigin) counts.set(origin, (counts.get(origin) ?? 0) + 1);
+  }
+  return {
+    baseOrigin,
+    aliases: [...(aliasOrigins(options) ?? [])],
+    foreign: [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10).map(([origin, pages]) => ({ origin, pages })),
   };
 }
 

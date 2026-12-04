@@ -6,6 +6,7 @@ import { OBSTACLE_CATALOG, TRANSPORT_CATALOG, LEGACY_SERVER_CATALOG, SCENARIO_LA
 
 const RESPONSE_CATALOG = [...TRANSPORT_CATALOG, ...LEGACY_SERVER_CATALOG];
 import styles from './fixture-lab.module.css';
+import { ScorePanel } from './score-panel';
 
 type Config = {
   name: string; siteCount: number; pagesPerSite: number; randomPageCount?: boolean; domain: string; framework: string;
@@ -77,8 +78,8 @@ export function FixtureLab() {
   const [answerSite, setAnswerSite] = useState('');
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [opening, setOpening] = useState('');
-  // Scores of uploaded tool results, per job/site (2026-11-02); the answer key stays on the server.
-  const [scores, setScores] = useState<Record<string, { busy?: boolean; error?: string; report?: ScoreReport; file?: string }>>({});
+  // Open scoring panels, per job/site (2026-12-04). Scores themselves are saved on the server, per site and target.
+  const [scoring, setScoring] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState('');
   // Real WordPress on this computer (2026-11-04): the local runtime's status, the page builder for pushes, and each
   // site's push status. The content goes into WordPress as native posts; the active WordPress theme renders it.
@@ -276,17 +277,6 @@ export function FixtureLab() {
     } catch (failure) { setError((failure as Error).message); }
     finally { setOpening(''); }
   }
-  async function scoreResult(site: Site, file: File | undefined) {
-    if (!selectedJob || !file) return;
-    const key = `${selectedJob.id}/${site.id}`;
-    setScores(previous => ({ ...previous, [key]: { busy: true, file: file.name } }));
-    try {
-      let output: unknown;
-      try { output = JSON.parse(await file.text()); } catch { throw new Error(`${file.name} is not JSON.`); }
-      const { report } = await request<{ report: ScoreReport }>(`${siteBase(selectedJob.id, site.id)}/score`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(output) });
-      setScores(previous => ({ ...previous, [key]: { report, file: file.name } }));
-    } catch (failure) { setScores(previous => ({ ...previous, [key]: { error: (failure as Error).message, file: file.name } })); }
-  }
   async function refreshWordPress() {
     try { setWordpress(await request<WpRuntime>('/api/wordpress/runtime')); }
     catch (failure) { setWordpress({ state: 'failed', error: (failure as Error).message }); }
@@ -481,7 +471,7 @@ export function FixtureLab() {
             {view === 'sites' ? <div className={styles.siteList}>
               {visibleSites.some(site => site.handoff?.status === 'ready') && <details className={styles.savedSettings}><summary>Local folders <ChevronDown size={15} /></summary><dl>{visibleSites.filter(site => site.handoff?.status === 'ready').map(site => <div key={site.id}><dt>{site.name}</dt><dd><code>{site.handoff!.directory}</code><button type="button" className={styles.iconButton} aria-label={`Copy folder for ${site.name}`} title="Copy folder path" onClick={() => void copy(site.handoff!.directory)}>{copied === site.handoff!.directory ? <Check size={14} /> : <Copy size={14} />}</button></dd></div>)}</dl></details>}
               {job.sites.length > 25 && <div className={styles.siteSearch}><Search size={16} /><input type="search" aria-label="Search generated websites" placeholder="Search cases, site types or technology" value={siteQuery} onChange={event => { setSiteQuery(event.target.value); setSitePage(0); }} /><span>{format(matchingSites.length)}</span></div>}
-              <p className={styles.outputLegend}><strong>Per website:</strong> ZIP = the website files for your crawler · JSON = the private answer key (keep it away from the tool under test) · WP / Drupal = a theme package that makes a real WordPress or Drupal serve the same pages with its own markup · Score = upload your tool's output (JSON) to see how well it matched the answer key · Push = put the site's content into the real WordPress below as native WordPress content</p>
+              <p className={styles.outputLegend}><strong>Per website:</strong> ZIP = the website files for your crawler · JSON = the private answer key (keep it away from the tool under test) · WP / Drupal = a theme package that makes a real WordPress or Drupal serve the same pages with its own markup · Score = check the site, then upload your tool's output (JSON) and see what it got wrong; scores are saved for comparison · Push = put the site's content into the real WordPress below as native WordPress content</p>
               <details className={styles.savedSettings}><summary>How to install the WordPress or Drupal download <ChevronDown size={15} /></summary><div className={styles.installHelp}>
                 <div><strong>WordPress</strong><ol><li>In wp-admin, go to Appearance → Themes → Add New → Upload Theme and choose the WP ZIP.</li><li>Activate it. The pages are imported (big sites finish as you open admin pages).</li><li>Crawl the WordPress site. URLs and fields match the answer key.</li></ol></div>
                 <div><strong>Drupal 10 or 11</strong><ol><li>If an earlier SiteForge site is installed, uninstall “SiteForge test content” first. Then unzip the Drupal ZIP into the Drupal web folder (the one with index.php).</li><li>Enable “SiteForge test content” on the Extend page. It imports the pages and switches the theme.</li><li>Crawl the Drupal site. URLs and fields match the answer key.</li></ol></div>
@@ -502,11 +492,11 @@ export function FixtureLab() {
                     <a className={styles.iconButton} href={`${siteBase(job.id, site.id)}/download?kind=drupal`} aria-label={`Download Drupal theme for ${site.name}`} title="Drupal module and theme ZIP: unzip into a real Drupal web root and enable it; Drupal then serves this site with its own markup"><Package size={17} /><span>Drupal</span></a></>}
                     <button className={styles.iconButton} type="button" disabled={wordpress?.state !== 'running' || ['queued', 'running'].includes(wpPushes[`${job.id}/${site.id}`]?.state ?? '')} onClick={() => void pushToWordPress(site)} aria-label={`Push ${site.name} into WordPress`} title={wordpress?.state === 'running' ? `Put this site's content into the local WordPress as real WordPress content (${wpBuilder === 'elementor' ? 'pages built with Elementor' : 'WordPress blocks'})` : 'Start WordPress first (Real WordPress panel above)'}><Upload size={17} /><span>Push</span></button>
                     <button className={styles.iconButton} type="button" disabled={drupal?.state !== 'running' || ['queued', 'running'].includes(drupalPushes[`${job.id}/${site.id}`]?.state ?? '')} onClick={() => void pushToDrupal(site)} aria-label={`Push ${site.name} into Drupal`} title={drupal?.state === 'running' ? 'Put this site into the local Drupal as Drupal content types and nodes (replaces the site there now)' : 'Start Drupal first (Real Drupal panel above)'}><Upload size={17} /><span>Drupal ↑</span></button>
-                    <label className={styles.iconButton} title="Score a tool's output for this website (JSON in the format in examples/smartcite-output.schema.json)"><Gauge size={17} /><span>Score</span><input className={styles.visuallyHidden} type="file" accept="application/json,.json" aria-label={`Score a tool's output for ${site.name}`} onChange={event => { void scoreResult(site, event.target.files?.[0]); event.target.value = ''; }} /></label>
+                    <button className={styles.iconButton} type="button" aria-expanded={Boolean(scoring[`${job.id}/${site.id}`])} onClick={() => setScoring(previous => ({ ...previous, [`${job.id}/${site.id}`]: !previous[`${job.id}/${site.id}`] }))} aria-label={`Scoring for ${site.name}`} title="Score a tool's output: choose Preview, WordPress or Drupal, verify the site, upload the output, and see failures and saved scores"><Gauge size={17} /><span>Score</span></button>
                     <button className={styles.iconButton} type="button" aria-label={`Inspect answers for ${site.name}`} title="Inspect private answer key" onClick={() => { setAnswerSite(site.id); setView('answers'); }}><FileCheck2 size={17} /></button>
                     {url?.startsWith('https:') && <a className={styles.iconButton} href={`${siteBase(job.id, site.id)}/certificate`} aria-label={`Download test certificate for ${site.name}`} title="Download public test certificate"><ShieldCheck size={17} /></a>}
                   </div>
-                  {scores[`${job.id}/${site.id}`] && <ScoreSummary state={scores[`${job.id}/${site.id}`]} siteName={site.name} />}
+                  {scoring[`${job.id}/${site.id}`] && <ScorePanel base={siteBase(job.id, site.id)} siteName={site.name} />}
                   {drupalPushes[`${job.id}/${site.id}`] && drupalPushes[`${job.id}/${site.id}`].state !== 'none' && <DrupalPushSummary state={drupalPushes[`${job.id}/${site.id}`]} siteName={site.name} runtime={drupal} />}
                   {wpPushes[`${job.id}/${site.id}`] && wpPushes[`${job.id}/${site.id}`].state !== 'none' && <PushSummary state={wpPushes[`${job.id}/${site.id}`]} siteName={site.name} answersHref={`${siteBase(job.id, site.id)}/wordpress?kind=answers`} runtime={wordpress} />}
                 </article>;
@@ -604,28 +594,6 @@ function Coverage({ answers }: { answers: Answers }) {
     </section>
     <div className={styles.coverageLimit}><h4>Not simulated</h4><p>Login flows, CAPTCHA, TLS failures beyond self-signed trust, PDF/OCR, invalid byte encodings, third-party APIs.</p></div>
   </section>;
-}
-
-type ScoreMetric = { f1: number | null } | null;
-type ScoreReport = { coverage: { recall: number | null; observed: number; expected: number; unexpected: number }; clustering: { allExpected: { pairs: { f1: number | null } } };
-  contentType: { accuracy?: number | null } | null; fields: { values: ScoreMetric }; relationships: { score?: ScoreMetric }; repeatedItems?: { items: ScoreMetric; values: ScoreMetric } };
-const percent = (value: number | null | undefined) => value === null || value === undefined ? 'n/a' : `${(value * 100).toFixed(1)}%`;
-
-function ScoreSummary({ state, siteName }: { state: { busy?: boolean; error?: string; report?: ScoreReport; file?: string }; siteName: string }) {
-  if (state.busy) return <div className={styles.scoreBox} role="status"><LoaderCircle className={styles.spin} size={15} />Scoring {state.file}...</div>;
-  if (state.error) return <div className={`${styles.scoreBox} ${styles.scoreError}`} role="alert"><CircleAlert size={15} />{state.error}</div>;
-  const report = state.report!;
-  const download = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(report, null, 2))}`;
-  const items: [string, string][] = [
-    ['Pages found', `${report.coverage.observed} of ${report.coverage.expected} (${percent(report.coverage.recall)})`],
-    ['Extra URLs', String(report.coverage.unexpected)],
-    ['Cluster F1', percent(report.clustering.allExpected.pairs.f1)],
-    ['Content type', percent(report.contentType?.accuracy)],
-    ['Field F1', percent(report.fields.values?.f1)],
-    ['Relationship F1', percent(report.relationships.score?.f1)],
-    ['Listing records F1', percent(report.repeatedItems?.items?.f1)],
-  ];
-  return <div className={styles.scoreBox} aria-label={`Score for ${siteName}`}><strong>Score for {state.file}</strong><dl>{items.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl><a href={download} download={`${siteName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-score.json`}>Download the full report</a></div>;
 }
 
 type WpRuntime = { state: 'stopped' | 'starting' | 'running' | 'failed'; url?: string; adminUrl?: string; username?: string; password?: string; error?: string; logTail?: string };
